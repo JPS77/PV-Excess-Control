@@ -223,6 +223,10 @@ class ControlDecision:
     reason: str
     overrides_plan: bool
     bypasses_cooldown: bool = False
+    # Optional translation key (const.ReasonKey) plus pre-formatted
+    # placeholder values for ``reason`` (notifications only).
+    reason_key: str | None = None
+    reason_params: dict[str, str] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)

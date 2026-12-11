@@ -19,6 +19,7 @@ from custom_components.pv_excess_control.const import (
     DEFAULT_GRID_VOLTAGE,
     DEFAULT_OFF_THRESHOLD,
     DEFAULT_ON_THRESHOLD,
+    ReasonKey,
 )
 from custom_components.pv_excess_control.models import (
     Action,
@@ -370,6 +371,8 @@ class Optimizer:
                     action=Action.OFF,
                     target_current=None,
                     reason=f"Max daily runtime reached ({state.runtime_today} >= {appliance.max_daily_runtime})",
+                    reason_key=ReasonKey.MAX_DAILY_RUNTIME,
+                    reason_params={"runtime": str(state.runtime_today), "max_runtime": str(appliance.max_daily_runtime)},
                     overrides_plan=False,
                     bypasses_cooldown=True,
                 ),
@@ -388,6 +391,8 @@ class Optimizer:
                     action=Action.IDLE,
                     target_current=None,
                     reason=f"Max daily activations reached ({state.activations_today}/{appliance.max_daily_activations})",
+                    reason_key=ReasonKey.MAX_DAILY_ACTIVATIONS,
+                    reason_params={"count": str(state.activations_today), "max_count": str(appliance.max_daily_activations)},
                     overrides_plan=False,
                     bypasses_cooldown=True,
                 ),
@@ -417,6 +422,7 @@ class Optimizer:
                         action=Action.SET_CURRENT,
                         target_current=appliance.max_current,
                         reason="Manual override active (dynamic current at max)",
+                        reason_key=ReasonKey.MANUAL_OVERRIDE_MAX_CURRENT,
                         overrides_plan=True,
                     ),
                     power_consumed,
@@ -428,6 +434,7 @@ class Optimizer:
                     action=Action.ON,
                     target_current=None,
                     reason="Manual override active",
+                    reason_key=ReasonKey.MANUAL_OVERRIDE,
                     overrides_plan=True,
                 ),
                 power_consumed,
@@ -446,6 +453,7 @@ class Optimizer:
                         action=Action.ON,
                         target_current=None,
                         reason="Helper-only: dependent is running",
+                        reason_key=ReasonKey.HELPER_DEPENDENT_RUNNING,
                         overrides_plan=False,
                     ),
                     0.0,  # Power already credited via dep injection in _allocate_on
@@ -458,6 +466,7 @@ class Optimizer:
                         action=action,
                         target_current=None,
                         reason="Helper-only: no dependent running",
+                        reason_key=ReasonKey.HELPER_NO_DEPENDENT,
                         overrides_plan=False,
                         bypasses_cooldown=True,
                     ),
@@ -477,6 +486,7 @@ class Optimizer:
                     reason="EV not confirmed connected (sensor: %s)" % (
                         "unavailable" if state.ev_connected is None else "disconnected"
                     ),
+                    reason_key=ReasonKey.EV_NOT_CONNECTED,
                     overrides_plan=False,
                     bypasses_cooldown=True,
                 ),
@@ -495,6 +505,8 @@ class Optimizer:
                     action=action,
                     target_current=None,
                     reason=f"EV SoC target reached ({state.ev_soc:.0f}% >= {appliance.ev_target_soc:.0f}%)",
+                    reason_key=ReasonKey.EV_SOC_TARGET,
+                    reason_params={"soc": f"{state.ev_soc:.0f}", "target_soc": f"{appliance.ev_target_soc:.0f}"},
                     overrides_plan=False,
                     bypasses_cooldown=True,
                 ),
@@ -530,6 +542,8 @@ class Optimizer:
                     ControlDecision(
                         appliance_id=appliance.id, action=action, target_current=None,
                         reason=f"Dependency '{appliance.requires_appliance}' unavailable (disabled or removed)",
+                        reason_key=ReasonKey.DEPENDENCY_UNAVAILABLE,
+                        reason_params={"dependency": str(appliance.requires_appliance)},
                         overrides_plan=False,
                     ),
                     0.0,
@@ -906,6 +920,8 @@ class Optimizer:
                     appliance_id=appliance.requires_appliance, action=Action.ON,
                     target_current=None,
                     reason=f"Started as dependency for {appliance.name}",
+                    reason_key=ReasonKey.STARTED_AS_DEPENDENCY,
+                    reason_params={"dependent": appliance.name},
                     overrides_plan=False,
                 )
                 power_consumed = power_consumed + dep_power
@@ -915,6 +931,8 @@ class Optimizer:
                     action=Action.ON,
                     target_current=None,
                     reason=f"Excess available ({avg_budget:.0f}W >= {power_needed:.0f}W needed)",
+                    reason_key=ReasonKey.EXCESS_AVAILABLE,
+                    reason_params={"available": f"{avg_budget:.0f}", "needed": f"{power_needed:.0f}"},
                     overrides_plan=False,
                 ),
                 power_consumed,
@@ -939,6 +957,8 @@ class Optimizer:
                         appliance_id=appliance.requires_appliance, action=Action.ON,
                         target_current=None,
                         reason=f"Started as dependency for {appliance.name}",
+                        reason_key=ReasonKey.STARTED_AS_DEPENDENCY,
+                        reason_params={"dependent": appliance.name},
                         overrides_plan=False,
                     )
                     grid_power_consumed = solar_portion + dep_power
@@ -1004,6 +1024,8 @@ class Optimizer:
                 action=Action.IDLE,
                 target_current=None,
                 reason=f"Insufficient excess ({avg_budget:.0f}W < {power_needed:.0f}W needed)",
+                reason_key=ReasonKey.INSUFFICIENT_EXCESS,
+                reason_params={"available": f"{avg_budget:.0f}", "needed": f"{power_needed:.0f}"},
                 overrides_plan=False,
             ),
             0.0,
@@ -1172,6 +1194,8 @@ class Optimizer:
                 action=Action.SET_CURRENT,
                 target_current=target_amps,
                 reason=f"Dynamic current set to {target_amps:.1f}A ({power_consumed:.0f}W)",
+                reason_key=ReasonKey.DYNAMIC_CURRENT_SET,
+                reason_params={"current": f"{target_amps:.1f}", "power": f"{power_consumed:.0f}"},
                 overrides_plan=False,
             ),
             power_consumed,
@@ -1422,6 +1446,8 @@ class Optimizer:
                     action=Action.OFF,
                     target_current=None,
                     reason=f"Preempted for higher-priority {idle_app.name}",
+                    reason_key=ReasonKey.PREEMPTED,
+                    reason_params={"appliance": idle_app.name},
                     overrides_plan=False,
                 )
                 avg_budget += freed
@@ -1449,6 +1475,8 @@ class Optimizer:
                     action=Action.SET_CURRENT,
                     target_current=target_amps,
                     reason=f"Preemption: dynamic current at {target_amps:.1f}A ({power_consumed:.0f}W)",
+                    reason_key=ReasonKey.PREEMPTION_DYNAMIC_CURRENT,
+                    reason_params={"current": f"{target_amps:.1f}", "power": f"{power_consumed:.0f}"},
                     overrides_plan=False,
                 )
             else:
@@ -1458,6 +1486,7 @@ class Optimizer:
                     action=Action.ON,
                     target_current=None,
                     reason=f"Preemption: started after shedding lower-priority appliances",
+                    reason_key=ReasonKey.PREEMPTION_STARTED,
                     overrides_plan=False,
                 )
             avg_budget -= power_consumed
@@ -1471,6 +1500,8 @@ class Optimizer:
                     action=Action.ON,
                     target_current=None,
                     reason=f"Started as dependency for {idle_app.name} (preemption)",
+                    reason_key=ReasonKey.STARTED_AS_DEPENDENCY_PREEMPTION,
+                    reason_params={"dependent": idle_app.name},
                     overrides_plan=False,
                 )
                 avg_budget -= dep_power
@@ -1618,6 +1649,8 @@ class Optimizer:
                 action=Action.OFF,
                 target_current=None,
                 reason=f"Shed: insufficient excess (priority {appliance.priority})",
+                reason_key=ReasonKey.SHED_INSUFFICIENT_EXCESS,
+                reason_params={"priority": str(appliance.priority)},
                 overrides_plan=False,
             )
             instant_budget += freed_power
@@ -1750,6 +1783,8 @@ class Optimizer:
                         f"Battery SoC protection: {battery_soc:.1f}% < "
                         f"{min_battery_soc:.1f}% (big consumer shed)"
                     ),
+                    reason_key=ReasonKey.BATTERY_SOC_PROTECTION,
+                    reason_params={"soc": f"{battery_soc:.1f}", "min_soc": f"{min_battery_soc:.1f}"},
                     overrides_plan=False,
                     bypasses_cooldown=True,
                 )
@@ -1773,6 +1808,8 @@ class Optimizer:
                         f"Battery SoC protection: {battery_soc:.1f}% < "
                         f"{min_battery_soc:.1f}% (appliance shed)"
                     ),
+                    reason_key=ReasonKey.BATTERY_SOC_PROTECTION,
+                    reason_params={"soc": f"{battery_soc:.1f}", "min_soc": f"{min_battery_soc:.1f}"},
                     overrides_plan=False,
                     bypasses_cooldown=True,
                 )
