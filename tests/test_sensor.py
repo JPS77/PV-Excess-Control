@@ -159,9 +159,9 @@ class TestSensorSetup:
 
         # System sensors: excess_power, plan_confidence
         assert len(added_entities) == 2
-        names = [e._attr_name for e in added_entities]
-        assert "Excess Power" in names
-        assert "Plan Confidence" in names
+        keys = [e._attr_translation_key for e in added_entities]
+        assert "excess_power" in keys
+        assert "plan_confidence" in keys
 
     @pytest.mark.asyncio
     async def test_setup_creates_appliance_sensors(self):
@@ -207,13 +207,19 @@ class TestSensorSetup:
 
         await async_setup_entry(hass, config_entry, capture)
 
-        appliance_names = [e._attr_name for e in added_entities if "Solar Charger" in e._attr_name]
-        assert len(appliance_names) == 5
-        assert "Solar Charger Power" in appliance_names
-        assert "Solar Charger Runtime Today" in appliance_names
-        assert "Solar Charger Energy Today" in appliance_names
-        assert "Solar Charger Activations Today" in appliance_names
-        assert "Solar Charger Status" in appliance_names
+        appliance_entities = [
+            e for e in added_entities
+            if getattr(e, "_attr_translation_placeholders", {}).get("appliance") == "Solar Charger"
+        ]
+        assert len(appliance_entities) == 5
+        keys = {e._attr_translation_key for e in appliance_entities}
+        assert keys == {
+            "appliance_power",
+            "appliance_runtime_today",
+            "appliance_energy_today",
+            "appliance_activations_today",
+            "appliance_status",
+        }
 
 
 # ---------------------------------------------------------------------------

@@ -31,7 +31,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import CONF_APPLIANCE_NAME, DOMAIN, MANUFACTURER
 from .coordinator import PvExcessCoordinator
 from .models import BatteryDischargeAction
-from .status_formatter import FormattedStatus, format_status
+from .i18n import async_load_texts, cached_texts
+from .status_formatter import FormattedStatus, _reason_text, format_status
+from .status_formatter import _t as status_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,11 +81,19 @@ class PvExcessBaseSensor(CoordinatorEntity[PvExcessCoordinator], SensorEntity):
         coordinator: PvExcessCoordinator,
         unique_id_suffix: str,
         name: str,
+        translation_key: str | None = None,
+        translation_placeholders: dict[str, str] | None = None,
     ) -> None:
-        """Initialize the sensor."""
+        """Initialize the sensor.
+
+        ``name`` is kept for compatibility; the displayed name comes from
+        the translation files (``entity.sensor.<translation_key>.name``).
+        """
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{unique_id_suffix}"
-        self._attr_name = name
+        self._attr_translation_key = translation_key or unique_id_suffix
+        if translation_placeholders:
+            self._attr_translation_placeholders = translation_placeholders
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -191,7 +201,11 @@ class PvApplianceBaseSensor(PvExcessBaseSensor):
     ) -> None:
         unique_id_suffix = f"appliance_{appliance_id}_{suffix}"
         name = f"{appliance_name} {sensor_label}"
-        super().__init__(coordinator, unique_id_suffix, name)
+        super().__init__(
+            coordinator, unique_id_suffix, name,
+            translation_key=f"appliance_{suffix}",
+            translation_placeholders={"appliance": appliance_name},
+        )
         self._appliance_id = appliance_id
 
     def _appliance_state(self):
@@ -325,6 +339,12 @@ class PvApplianceStatusSensor(PvApplianceBaseSensor):
         self._compose_cache_key: int = 0
         self._compose_cache_value: FormattedStatus | None = None
 
+    async def async_added_to_hass(self) -> None:
+        """Load the texts for the HA language before the first state write."""
+        await async_load_texts(self.hass)
+        self._compose_cache_key = 0
+        await super().async_added_to_hass()
+
     def _compose(self) -> FormattedStatus | None:
         """Run the formatter against current coordinator data.
 
@@ -354,9 +374,10 @@ class PvApplianceStatusSensor(PvApplianceBaseSensor):
             # ceil(83.7)=84 — the user always sees a positive integer
             # countdown until the very last cycle.
             return FormattedStatus(
-                text=(
-                    f"Startup grace period - {math.ceil(grace_remaining)}s "
-                    f"remaining before decisions begin"
+                text=status_text(
+                    cached_texts(self.hass), "status.grace",
+                    "Startup grace period - {seconds}s remaining before decisions begin",
+                    seconds=math.ceil(grace_remaining),
                 ),
                 action="idle",
                 overrides_plan=False,
@@ -393,7 +414,7 @@ class PvApplianceStatusSensor(PvApplianceBaseSensor):
                 "present" if state is not None else "missing",
                 "present" if config is not None else "missing",
             )
-            text = decision.reason
+            text = _reason_text(decision, cached_texts(self.hass))
             if len(text) > 255:
                 text = text[: 255 - 3] + "..."
             return FormattedStatus(
@@ -421,6 +442,7 @@ class PvApplianceStatusSensor(PvApplianceBaseSensor):
             battery_action=battery_action,
             plan=plan,
             now=datetime.now(),
+            texts=cached_texts(self.hass),
         )
 
     @property

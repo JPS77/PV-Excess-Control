@@ -184,6 +184,7 @@ class Optimizer:
                     target_current=None,
                     reason="No state data available",
                     overrides_plan=False,
+                    reason_key=ReasonKey.NO_STATE_DATA,
                 ))
                 continue
 
@@ -522,6 +523,7 @@ class Optimizer:
                     target_current=None,
                     reason="on_only appliance - staying on",
                     overrides_plan=False,
+                    reason_key=ReasonKey.ON_ONLY_STAYING_ON,
                 ),
                 0.0,  # Already consuming power, no new allocation needed
             )
@@ -562,12 +564,25 @@ class Optimizer:
                 if appliance.end_before is not None:
                     window_parts.append(f"before {appliance.end_before.strftime('%H:%M')}")
                 window_desc = " and ".join(window_parts)
+                window_params: dict[str, str] = {}
+                if appliance.start_after is not None:
+                    window_params["start"] = appliance.start_after.strftime("%H:%M")
+                if appliance.end_before is not None:
+                    window_params["end"] = appliance.end_before.strftime("%H:%M")
+                if "start" in window_params and "end" in window_params:
+                    window_key = ReasonKey.OUTSIDE_WINDOW_BETWEEN
+                elif "start" in window_params:
+                    window_key = ReasonKey.OUTSIDE_WINDOW_AFTER
+                else:
+                    window_key = ReasonKey.OUTSIDE_WINDOW_BEFORE
                 return (
                     ControlDecision(
                         appliance_id=appliance.id,
                         action=action,
                         target_current=None,
                         reason=f"Outside operating window ({window_desc})",
+                        reason_key=window_key,
+                        reason_params=window_params,
                         overrides_plan=False,
                         bypasses_cooldown=True,
                     ),
@@ -608,6 +623,7 @@ class Optimizer:
                     target_current=None,
                     reason="No state data available",
                     overrides_plan=False,
+                    reason_key=ReasonKey.NO_STATE_DATA,
                 ))
                 continue
             safety_result = self._apply_safety_rules(
@@ -628,6 +644,7 @@ class Optimizer:
                     target_current=None,
                     reason="Excess unavailable - holding state",
                     overrides_plan=False,
+                    reason_key=ReasonKey.EXCESS_UNAVAILABLE_HOLDING,
                 ))
 
         battery_action = self._battery_discharge_protection(
@@ -737,12 +754,20 @@ class Optimizer:
                         off_threshold=self._off_threshold,
                         instant_budget=instant_budget,
                     )
+                    reason_key, reason_params = _staying_on_key(
+                        current_amperage=state.current_amperage,
+                        current_power=current_power,
+                        off_threshold=self._off_threshold,
+                        instant_budget=instant_budget,
+                    )
                     return (
                         ControlDecision(
                             appliance_id=appliance.id,
                             action=Action.ON,
                             target_current=None,
                             reason=reason,
+                            reason_key=reason_key,
+                            reason_params=reason_params,
                             overrides_plan=False,
                         ),
                         0.0,
@@ -765,12 +790,20 @@ class Optimizer:
                         f"Grid supplement (cheap-window target): {target_amps:.1f}A "
                         f"({power_at_target:.0f}W, {available:.0f}W solar-supportable)"
                     )
+                    reason_key = ReasonKey.GRID_CHEAP_WINDOW_SUPPORTABLE
+                    reason_params = {
+                        "current": f"{target_amps:.1f}",
+                        "power": f"{power_at_target:.0f}",
+                        "solar": f"{available:.0f}",
+                    }
                     return (
                         ControlDecision(
                             appliance_id=appliance.id,
                             action=Action.SET_CURRENT,
                             target_current=target_amps,
                             reason=reason,
+                            reason_key=reason_key,
+                            reason_params=reason_params,
                             overrides_plan=False,
                         ),
                         solar_delta,
@@ -781,6 +814,8 @@ class Optimizer:
                         action=Action.SET_CURRENT,
                         target_current=target_amps,
                         reason=f"Dynamic current adjustment: {target_amps:.1f}A ({available:.0f}W available)",
+                        reason_key=ReasonKey.DYNAMIC_CURRENT_ADJUSTMENT,
+                        reason_params={"current": f"{target_amps:.1f}", "available": f"{available:.0f}"},
                         overrides_plan=False,
                     ),
                     power_delta,  # Only the delta from current consumption
@@ -792,12 +827,20 @@ class Optimizer:
                     off_threshold=self._off_threshold,
                     instant_budget=instant_budget,
                 )
+                reason_key, reason_params = _staying_on_key(
+                    current_amperage=None,
+                    current_power=state.current_power,
+                    off_threshold=self._off_threshold,
+                    instant_budget=instant_budget,
+                )
                 return (
                     ControlDecision(
                         appliance_id=appliance.id,
                         action=Action.ON,
                         target_current=None,
                         reason=reason,
+                        reason_key=reason_key,
+                        reason_params=reason_params,
                         overrides_plan=False,
                     ),
                     0.0,  # Already consuming, already in measured excess
@@ -833,6 +876,12 @@ class Optimizer:
                             f"Grid supplement (export solar at {tariff.feed_in_tariff:.3f}, "
                             f"buy grid at {tariff.current_price:.3f}): {target_amps:.1f}A"
                         ),
+                        reason_key=ReasonKey.GRID_SUPPLEMENT_EXPORT_CURRENT,
+                        reason_params={
+                            "feed_in": f"{tariff.feed_in_tariff:.3f}",
+                            "price": f"{tariff.current_price:.3f}",
+                            "current": f"{target_amps:.1f}",
+                        },
                         overrides_plan=False,
                     ),
                     0.0,  # Don't deduct from solar excess -- appliance runs from grid
@@ -846,6 +895,11 @@ class Optimizer:
                         f"Grid supplement (export solar at {tariff.feed_in_tariff:.3f}, "
                         f"buy grid at {tariff.current_price:.3f})"
                     ),
+                    reason_key=ReasonKey.GRID_SUPPLEMENT_EXPORT,
+                    reason_params={
+                        "feed_in": f"{tariff.feed_in_tariff:.3f}",
+                        "price": f"{tariff.current_price:.3f}",
+                    },
                     overrides_plan=False,
                 ),
                 0.0,  # Don't deduct from solar excess -- appliance runs from grid
@@ -973,6 +1027,12 @@ class Optimizer:
                             f"(tariff {tariff.current_price:.3f} <= "
                             f"threshold {effective_threshold:.3f})"
                         ),
+                        reason_key=ReasonKey.GRID_SUPPLEMENT_TARIFF,
+                        reason_params={
+                            "grid": f"{grid_supplement_needed:.0f}",
+                            "price": f"{tariff.current_price:.3f}",
+                            "threshold": f"{effective_threshold:.3f}",
+                        },
                         overrides_plan=False,
                     ),
                     grid_power_consumed,  # Solar portion + dependency power from excess budget
@@ -1006,12 +1066,21 @@ class Optimizer:
                     f"remaining, deadline {deadline_label} "
                     f"(in {format_duration(time_until_deadline)})"
                 )
+                reason_key = (ReasonKey.DEADLINE_MUST_RUN_TOMORROW if is_overnight
+                              else ReasonKey.DEADLINE_MUST_RUN)
+                reason_params = {
+                    "remaining": format_duration(remaining_runtime),
+                    "deadline": deadline.strftime("%H:%M"),
+                    "time_left": format_duration(time_until_deadline),
+                }
                 return (
                     ControlDecision(
                         appliance_id=appliance.id,
                         action=Action.ON,
                         target_current=None,
                         reason=reason,
+                        reason_key=reason_key,
+                        reason_params=reason_params,
                         overrides_plan=False,
                         bypasses_cooldown=True,
                     ),
@@ -1086,18 +1155,30 @@ class Optimizer:
                         f"({target_power:.0f}W, {solar_portion:.0f}W solar, "
                         f"tariff {tariff.current_price:.3f} <= threshold {effective_threshold:.3f})"
                     )
+                    reason_key = ReasonKey.GRID_CHEAP_WINDOW_TARIFF
+                    reason_params = {"current": f"{target_amps:.1f}"}
                 else:
                     reason = (
                         f"Grid supplement: dynamic current at {target_amps:.0f}A "
                         f"({target_power:.0f}W, {solar_portion:.0f}W solar, "
                         f"tariff {tariff.current_price:.3f} <= threshold {effective_threshold:.3f})"
                     )
+                    reason_key = ReasonKey.GRID_DYNAMIC_TARIFF
+                    reason_params = {"current": f"{target_amps:.0f}"}
+                reason_params.update({
+                    "power": f"{target_power:.0f}",
+                    "solar": f"{solar_portion:.0f}",
+                    "price": f"{tariff.current_price:.3f}",
+                    "threshold": f"{effective_threshold:.3f}",
+                })
                 return (
                     ControlDecision(
                         appliance_id=appliance.id,
                         action=Action.SET_CURRENT,
                         target_current=target_amps,
                         reason=reason,
+                        reason_key=reason_key,
+                        reason_params=reason_params,
                         overrides_plan=False,
                     ),
                     solar_portion,  # Only deduct solar portion from excess budget
@@ -1129,12 +1210,21 @@ class Optimizer:
                         f"remaining, deadline {deadline_label} "
                         f"(in {format_duration(time_until_deadline)})"
                     )
+                    reason_key = (ReasonKey.DEADLINE_MUST_RUN_TOMORROW if is_overnight
+                                  else ReasonKey.DEADLINE_MUST_RUN)
+                    reason_params = {
+                        "remaining": format_duration(remaining_runtime),
+                        "deadline": deadline.strftime("%H:%M"),
+                        "time_left": format_duration(time_until_deadline),
+                    }
                     return (
                         ControlDecision(
                             appliance_id=appliance.id,
                             action=Action.SET_CURRENT,
                             target_current=appliance.min_current,
                             reason=reason,
+                            reason_key=reason_key,
+                            reason_params=reason_params,
                             overrides_plan=False,
                             bypasses_cooldown=True,
                         ),
@@ -1152,6 +1242,15 @@ class Optimizer:
                         f"[{appliance.min_current:.1f}A * {self.grid_voltage}V * {phases} + "
                         f"{dynamic_buffer:.0f}W buffer])"
                     ),
+                    reason_key=ReasonKey.INSUFFICIENT_EXCESS_MIN_CURRENT,
+                    reason_params={
+                        "available": f"{avg_budget:.0f}",
+                        "needed": f"{min_watts_needed:.0f}",
+                        "min_current": f"{appliance.min_current:.1f}",
+                        "voltage": f"{self.grid_voltage:g}",
+                        "phases": str(phases),
+                        "buffer": f"{dynamic_buffer:.0f}",
+                    },
                     overrides_plan=False,
                 ),
                 0.0,
@@ -1183,6 +1282,12 @@ class Optimizer:
                         f"Grid supplement (cheap-window target): {target_amps:.1f}A "
                         f"({power_consumed:.0f}W, {natural_power:.0f}W solar)"
                     ),
+                    reason_key=ReasonKey.GRID_CHEAP_WINDOW,
+                    reason_params={
+                        "current": f"{target_amps:.1f}",
+                        "power": f"{power_consumed:.0f}",
+                        "solar": f"{natural_power:.0f}",
+                    },
                     overrides_plan=False,
                 ),
                 natural_power,
@@ -1708,6 +1813,8 @@ class Optimizer:
             action=Action.SET_CURRENT,
             target_current=new_amps,
             reason=f"Shed: reduced current to {new_amps:.1f}A ({new_power:.0f}W)",
+            reason_key=ReasonKey.SHED_REDUCED_CURRENT,
+            reason_params={"current": f"{new_amps:.1f}", "power": f"{new_power:.0f}"},
             overrides_plan=False,
         )
         return decision, power_freed
@@ -1896,6 +2003,31 @@ class Optimizer:
             )
 
         return BatteryDischargeAction(should_limit=False)
+
+
+def _staying_on_key(
+    *,
+    current_amperage: float | None,
+    current_power: float,
+    off_threshold: float,
+    instant_budget: float,
+) -> tuple[str, dict[str, str]]:
+    """Translation key and parameters matching the _format_staying_on_* text."""
+    threshold_sign = "-" if off_threshold < 0 else "+"
+    remaining_sign = "-" if instant_budget < 0 else "+"
+    params = {
+        "power": f"{current_power:.0f}",
+        "shed_at": f"{threshold_sign}{abs(off_threshold):.0f}",
+        "budget": f"{remaining_sign}{abs(instant_budget):.0f}",
+    }
+    if current_amperage is not None:
+        params["current"] = f"{current_amperage:.1f}"
+        key = ReasonKey.STAYING_ON_DYNAMIC
+    else:
+        key = ReasonKey.STAYING_ON
+    if instant_budget < off_threshold:
+        key = f"{key}_shed_imminent"
+    return key, params
 
 
 def _format_staying_on_standard(
